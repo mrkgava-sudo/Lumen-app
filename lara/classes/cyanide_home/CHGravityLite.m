@@ -1552,6 +1552,56 @@ static void gl_add_physics_behaviors(uint64_t animator, uint64_t items, CHGravit
     }
 }
 
+static void gl_detach_snapshots(uint64_t snapshots)
+{
+    if (!r_is_objc_ptr(snapshots)) return;
+    uint64_t n = gl_array_count(snapshots);
+    if (n > 256) n = 256;
+    for (uint64_t j = 0; j < n; j++) {
+        uint64_t sv = gl_array_object(snapshots, j);
+        if (r_is_objc_ptr(sv)) r_msg2_main(sv, "removeFromSuperview", 0, 0, 0, 0);
+    }
+}
+
+static void gl_set_snapshots_hidden(uint64_t snapshots, bool hidden)
+{
+    if (!r_is_objc_ptr(snapshots)) return;
+    uint64_t n = gl_array_count(snapshots);
+    if (n > 256) n = 256;
+    for (uint64_t j = 0; j < n; j++) {
+        uint64_t sv = gl_array_object(snapshots, j);
+        if (r_is_objc_ptr(sv)) r_msg2_main(sv, "setHidden:", hidden ? 1 : 0, 0, 0, 0);
+    }
+}
+
+// Страховка от «пропавших» иконок: пройти по окнам SpringBoard и показать все
+// SBIconView (мы прятали только видимые, остальные и так в своих списках).
+static int gl_force_unhide_all_icons(uint64_t iconViewCls)
+{
+    if (!r_is_objc_ptr(iconViewCls)) return 0;
+    uint64_t appCls = r_class("UIApplication");
+    uint64_t app = r_is_objc_ptr(appCls) ? gl_safe_msg(appCls, "sharedApplication", 0, 0, 0, 0) : 0;
+    if (!r_is_objc_ptr(app)) return 0;
+    uint64_t wins = gl_safe_msg(app, "windows", 0, 0, 0, 0);
+    uint64_t wc = gl_array_count(wins);
+    if (wc > 64) wc = 64;
+    int n = 0;
+    for (uint64_t wi = 0; wi < wc; wi++) {
+        uint64_t win = gl_array_object(wins, wi);
+        if (!r_is_objc_ptr(win)) continue;
+        uint64_t icons[256] = {0};
+        int c = ch_collect_views_main(win, iconViewCls, icons, 256);
+        for (int i = 0; i < c; i++) {
+            uint64_t ic = icons[i];
+            if (!r_is_objc_ptr(ic)) continue;
+            r_msg2_main(ic, "setHidden:", 0, 0, 0, 0);
+            n++;
+        }
+        if (c > 0) usleep(800);
+    }
+    return n;
+}
+
 // Safe-for-SpringBoard capture: snapshot the visible icons of a window into
 // the overlay and hide the real icons (they stay in their lists, so SB's own
 // layout keeps working). Stop: overlay is removed, hidden icons are unhidden.
@@ -1566,18 +1616,16 @@ static bool gl_build_group_window_snapshot(uint64_t groups,
     int iconCount = ch_collect_views_main(window, iconViewCls, itemViews, ICON_CAP);
     if (iconCount <= 0) return false;
 
+    // Снапшоты кладём прямо в окно SpringBoard (без своего оверлея): так
+    // касания мимо снапшотов проходят на домашний экран как обычно.
     GL_CGRect overlayFrame = {0};
-    uint64_t overlay = gl_overlay_for_list_view_ios26_legacy(window, &overlayFrame);
-    if (!r_is_objc_ptr(overlay)) return false;
-    r_msg2_main(overlay, "setUserInteractionEnabled:", 1, 0, 0, 0);
+    if (!gl_get_rect(window, "bounds", &overlayFrame) || !gl_rect_valid(overlayFrame)) return false;
     GL_CGRect overlayBounds = {0.0, 0.0, overlayFrame.w, overlayFrame.h};
 
     uint64_t snapshots = gl_new_remote("NSMutableArray");
     uint64_t originalIcons = gl_new_remote("NSMutableArray");
     uint64_t snapFrames = gl_new_remote("NSMutableArray");
     if (!r_is_objc_ptr(snapshots) || !r_is_objc_ptr(originalIcons)) {
-        r_msg2_main(overlay, "removeFromSuperview", 0, 0, 0, 0);
-        gl_release(overlay);
         if (snapshots) gl_release(snapshots);
         if (originalIcons) gl_release(originalIcons);
         if (snapFrames) gl_release(snapFrames);
@@ -1595,7 +1643,7 @@ static bool gl_build_group_window_snapshot(uint64_t groups,
         GL_CGRect iconBounds;
         GL_CGRect iconInOverlay;
         if (!gl_get_rect(icon, "bounds", &iconBounds) || !gl_rect_valid(iconBounds)) continue;
-        if (!gl_convert_rect_to_view(icon, iconBounds, overlay, &iconInOverlay) ||
+        if (!gl_convert_rect_to_view(icon, iconBounds, window, &iconInOverlay) ||
             !gl_rect_valid(iconInOverlay)) continue;
         if (!gl_rect_overlaps_bounds(iconInOverlay, overlayBounds)) continue;
 
@@ -1605,7 +1653,8 @@ static bool gl_build_group_window_snapshot(uint64_t groups,
         }
         uint64_t snapshot = gl_snapshot_for_view(icon, iconBounds, iconInOverlay, false, false);
         if (!r_is_objc_ptr(snapshot)) continue;
-        r_msg2_main(overlay, "addSubview:", snapshot, 0, 0, 0);
+        r_msg2_main(snapshot, "setUserInteractionEnabled:", 1, 0, 0, 0);
+        r_msg2_main(window, "addSubview:", snapshot, 0, 0, 0);
         gl_array_add(originalIcons, icon);
         gl_array_add(snapshots, snapshot);
         uint64_t frameValW = gl_value_with_rect(iconInOverlay);
@@ -1614,7 +1663,6 @@ static bool gl_build_group_window_snapshot(uint64_t groups,
         // Тап по снапшоту открывает приложение этой иконки.
         uint64_t tap = gl_tap_recognizer_for_icon(icon);
         if (r_is_objc_ptr(tap)) {
-            r_msg2_main(snapshot, "setUserInteractionEnabled:", 1, 0, 0, 0);
             r_msg2_main(snapshot, "addGestureRecognizer:", tap, 0, 0, 0);
             r_release(tap);
             tapsAttached++;
@@ -1627,21 +1675,21 @@ static bool gl_build_group_window_snapshot(uint64_t groups,
     r_settle_us(oldSettle);
 
     if (added <= 0) {
+        gl_detach_snapshots(snapshots);
         gl_unhide_icon_array(originalIcons);
-        r_msg2_main(overlay, "removeFromSuperview", 0, 0, 0, 0);
-        gl_release(overlay);
         gl_release(snapshots);
         gl_release(originalIcons);
+        if (snapFrames) gl_release(snapFrames);
         return false;
     }
 
-    uint64_t animator = gl_animator_for_reference_view(overlay);
+    uint64_t animator = gl_animator_for_reference_view(window);
     if (!r_is_objc_ptr(animator)) {
+        gl_detach_snapshots(snapshots);
         gl_unhide_icon_array(originalIcons);
-        r_msg2_main(overlay, "removeFromSuperview", 0, 0, 0, 0);
-        gl_release(overlay);
         gl_release(snapshots);
         gl_release(originalIcons);
+        if (snapFrames) gl_release(snapFrames);
         return false;
     }
 
@@ -1652,25 +1700,22 @@ static bool gl_build_group_window_snapshot(uint64_t groups,
         gl_dict_set(group, "animator", animator);
         gl_dict_set(group, "snapshots", snapshots);
         gl_dict_set(group, "originalIcons", originalIcons);
-        gl_dict_set(group, "overlay", overlay);
         if (r_is_objc_ptr(snapFrames)) gl_dict_set(group, "snapFrames", snapFrames);
         gl_array_add(groups, group);
         gl_release(group);
     } else {
+        gl_detach_snapshots(snapshots);
         gl_unhide_icon_array(originalIcons);
-        r_msg2_main(overlay, "removeFromSuperview", 0, 0, 0, 0);
         gl_release(animator);
-        gl_release(overlay);
         gl_release(snapshots);
         gl_release(originalIcons);
         if (snapFrames) gl_release(snapFrames);
         return false;
     }
 
-    ch_logf("[GRAVITY] Captured %d live snapshot(s) from SpringBoard window (%.0f×%.0f pt), taps=%d\n",
+    ch_logf("[GRAVITY] Captured %d window snapshot(s) (%.0f×%.0f pt), taps=%d\n",
            added, overlayFrame.w, overlayFrame.h, tapsAttached);
     gl_release(animator);
-    gl_release(overlay);
     gl_release(snapshots);
     gl_release(originalIcons);
     if (snapFrames) gl_release(snapFrames);
@@ -1778,6 +1823,7 @@ static bool gl_gravity_stop_inner(void)
         }
 
         gl_restore_live_items(liveItems, liveParents, liveFrames);
+        gl_detach_snapshots(snapshots);
         restoredIcons += gl_unhide_icon_array(originalIcons);
         gl_set_array_views_alpha(sources, 1.0);
         if (r_is_objc_ptr(listView)) {
@@ -1788,6 +1834,10 @@ static bool gl_gravity_stop_inner(void)
         if (r_is_objc_ptr(overlay)) {
             r_msg2_main(overlay, "removeFromSuperview", 0, 0, 0, 0);
         }
+    }
+    {
+        uint64_t ivCls = r_class("SBIconView");
+        if (r_is_objc_ptr(ivCls)) (void)gl_force_unhide_all_icons(ivCls);
     }
     gl_set_state(ctrl, 0);
     int orphans = gl_cleanup_gravity_overlays_in_app_windows();
@@ -1824,12 +1874,18 @@ static bool gl_gravity_pause_inner(void)
         uint64_t animator = gl_dict_get(group, "animator");
         uint64_t overlay = gl_dict_get(group, "overlay");
         uint64_t originalIcons = gl_dict_get(group, "originalIcons");
+        uint64_t snapshots = gl_dict_get(group, "snapshots");
         if (r_is_objc_ptr(animator)) r_msg2_main(animator, "removeAllBehaviors", 0, 0, 0, 0);
+        gl_set_snapshots_hidden(snapshots, true);
         gl_unhide_icon_array(originalIcons);
         if (r_is_objc_ptr(overlay)) r_msg2_main(overlay, "setHidden:", 1, 0, 0, 0);
     }
     __atomic_store_n(&s_gravity_ptr_count, 0, __ATOMIC_SEQ_CST);
     memset(s_gravity_ptrs, 0, sizeof(s_gravity_ptrs));
+    {
+        uint64_t ivCls = r_class("SBIconView");
+        if (r_is_objc_ptr(ivCls)) (void)gl_force_unhide_all_icons(ivCls);
+    }
     g_glPaused = true;
     return true;
 }
@@ -1869,6 +1925,7 @@ static bool gl_gravity_resume_inner(void)
             r_msg2_main(overlay, "setHidden:", 0, 0, 0, 0);
             r_msg2_main(overlay, "setUserInteractionEnabled:", 1, 0, 0, 0);
         }
+        gl_set_snapshots_hidden(snapshots, false);
         uint64_t oi = gl_array_count(originalIcons);
         if (oi > 256) oi = 256;
         for (uint64_t j = 0; j < oi; j++) {
