@@ -1,0 +1,139 @@
+//
+//  LumenApp.swift
+//  Lumen — точка входа и жизненный цикл
+//
+//  Инициализация и lifecycle перенесены из lara/lara.swift: профиль, offsets,
+//  suspendForBackground под background-task, handleSceneBecameActive,
+//  terminateForLifecycle. Свой оверлей респринга (поверх механизма respring.party).
+//
+
+import SwiftUI
+import UniformTypeIdentifiers
+import Darwin
+import UIKit
+
+var weonadebugbuild_pjbweouttahereexclamationmark: Bool = false
+var gAutorunMode: Bool = false
+
+@main
+struct LumenApp: App {
+    @StateObject private var mgr = laramgr.shared
+    @StateObject private var model = LumenModel.shared
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var bootstrapped = false
+
+    init() {
+        #if DEBUG
+        weonadebugbuild_pjbweouttahereexclamationmark = true
+        #endif
+        // фикс пикера файлов (как в lara)
+        if let fixMethod = class_getInstanceMethod(
+            UIDocumentPickerViewController.self,
+            #selector(UIDocumentPickerViewController.fix_init(forOpeningContentTypes:asCopy:))),
+           let origMethod = class_getInstanceMethod(
+            UIDocumentPickerViewController.self,
+            #selector(UIDocumentPickerViewController.init(forOpeningContentTypes:asCopy:))) {
+            method_exchangeImplementations(origMethod, fixMethod)
+        }
+        globallogger.capture()
+    }
+
+    var body: some Scene {
+        WindowGroup {
+            LumenHomeView()
+                .environmentObject(mgr)
+                .environmentObject(model)
+                .preferredColorScheme(.dark)
+                .overlay {
+                    if mgr.showrespring {
+                        LumenRespringOverlay()
+                    }
+                }
+                .onAppear(perform: bootstrapOnce)
+                .onChange(of: scenePhase, perform: handleScenePhase)
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.willTerminateNotification)) { _ in
+                    mgr.terminateForLifecycle()
+                }
+        }
+    }
+
+    private func bootstrapOnce() {
+        guard !bootstrapped else { return }
+        bootstrapped = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            // вшитый профиль основной пары -> в кеш, затем сеть/кеш через lara-f2
+            ProfileService.shared.installBundledFallbackIfNeeded()
+            _ = RemoteProfileUpdater.shared.ensureProfileForStartup()
+            DispatchQueue.main.async {
+                offsets_init()
+                init_offsets()
+                LumenModel.shared.bootstrap()
+            }
+        }
+    }
+
+    private func handleScenePhase(_ phase: ScenePhase) {
+        switch phase {
+        case .inactive:
+            suspendForBackground("inactive")
+        case .background:
+            suspendForBackground("background")
+            globallogger.stopcapture()
+        case .active:
+            globallogger.capture()
+            LumenModel.shared.onForeground()
+        @unknown default:
+            break
+        }
+    }
+
+    /// Уходим в фон: RemoteCall и carrier аккуратно снимаются под background-task,
+    /// как в lara (это защищает от зависания SpringBoard при убийстве из свитчера).
+    private func suspendForBackground(_ reason: String) {
+        var bgTask = UIBackgroundTaskIdentifier.invalid
+        bgTask = UIApplication.shared.beginBackgroundTask(withName: "lumen-suspend") {
+            if bgTask != .invalid {
+                UIApplication.shared.endBackgroundTask(bgTask)
+                bgTask = .invalid
+            }
+        }
+        mgr.suspendForBackground {
+            if bgTask != .invalid {
+                UIApplication.shared.endBackgroundTask(bgTask)
+                bgTask = .invalid
+            }
+        }
+    }
+}
+
+/// Свой экран респринга: механизм respring.party (WKWebView) под нашей надписью.
+struct LumenRespringOverlay: View {
+    var body: some View {
+        ZStack {
+            Color.black
+            respringview()
+                .brightness(-1.0)
+            VStack(spacing: 14) {
+                ProgressView()
+                    .tint(LumenTheme.accent)
+                Text("Возвращаю SpringBoard…")
+                    .font(LumenTheme.rounded(17, .semibold))
+                    .foregroundStyle(LumenTheme.text)
+                Text("пара секунд")
+                    .font(LumenTheme.mono(11))
+                    .foregroundStyle(LumenTheme.sub)
+            }
+        }
+        .ignoresSafeArea()
+    }
+}
+
+// фикс пикера файлов
+extension UIDocumentPickerViewController {
+    @objc func fix_init(forOpeningContentTypes contentTypes: [UTType], asCopy: Bool) -> UIDocumentPickerViewController {
+        return fix_init(forOpeningContentTypes: contentTypes, asCopy: true)
+    }
+}
+
+// строки как ошибки (используется в lara-коде)
+extension String: @retroactive Error {}

@@ -4,12 +4,11 @@
 <dict>
 	<key>CFBundleLocalizations</key>
 	<array>
+		<string>ru</string>
 		<string>en</string>
-		<string>zh-Hans</string>
-		<string>zh-Hant</string>
 	</array>
 	<key>CFBundleDisplayName</key>
-	<string>lara-f2</string>
+	<string>Lumen</string>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>audio</string>

@@ -1,7 +1,7 @@
 {
   "images" : [
     {
-      "filename" : "square.png",
+      "filename" : "AppIcon.png",
       "idiom" : "universal",
       "platform" : "ios",
       "size" : "1024x1024"
@@ -13,7 +13,6 @@
           "value" : "dark"
         }
       ],
-      "filename" : "square-dark 1.png",
       "idiom" : "universal",
       "platform" : "ios",
       "size" : "1024x1024"
@@ -25,7 +24,6 @@
           "value" : "tinted"
         }
       ],
-      "filename" : "out.png",
       "idiom" : "universal",
       "platform" : "ios",
       "size" : "1024x1024"
