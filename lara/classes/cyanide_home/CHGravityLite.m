@@ -1066,17 +1066,20 @@ static bool gl_build_group_ios26_per_icon(uint64_t groups,
     uint64_t collision = gl_alloc_init_with_items("UICollisionBehavior", icons);
     if (r_is_objc_ptr(collision)) {
         gl_set_bool(collision, "setTranslatesReferenceBoundsIntoBoundary:", true);
+        if (r_responds_main(collision, "setCollisionMode:")) {
+            r_msg2_main(collision, "setCollisionMode:", 3, 0, 0, 0);
+        }
         r_msg2_main(animator, "addBehavior:", collision, 0, 0, 0);
         gl_release(collision);
     }
 
     uint64_t itemBehavior = gl_alloc_init_with_items("UIDynamicItemBehavior", icons);
     if (r_is_objc_ptr(itemBehavior)) {
-        gl_set_double(itemBehavior, "setElasticity:", 0.3);
-        gl_set_double(itemBehavior, "setFriction:", 0.2);
+        gl_set_double(itemBehavior, "setElasticity:", config.bounce);
+        gl_set_double(itemBehavior, "setFriction:", config.friction);
         gl_set_double(itemBehavior, "setDensity:", 1.0);
-        gl_set_double(itemBehavior, "setResistance:", 0.0);
-        gl_set_double(itemBehavior, "setAngularResistance:", 0.0);
+        gl_set_double(itemBehavior, "setResistance:", config.resistance);
+        gl_set_double(itemBehavior, "setAngularResistance:", config.angularResistance);
         gl_set_bool(itemBehavior, "setAllowsRotation:", config.allowsRotation);
         r_msg2_main(animator, "addBehavior:", itemBehavior, 0, 0, 0);
         gl_release(itemBehavior);
@@ -1085,7 +1088,7 @@ static bool gl_build_group_ios26_per_icon(uint64_t groups,
     uint64_t gravity = gl_alloc_init_with_items("UIGravityBehavior", icons);
     if (r_is_objc_ptr(gravity)) {
         gl_set_double(gravity, "setAngle:", M_PI_2);
-        gl_set_double(gravity, "setMagnitude:", 3.0);
+        gl_set_double(gravity, "setMagnitude:", config.magnitude);
         r_msg2_main(animator, "addBehavior:", gravity, 0, 0, 0);
         int n = __atomic_load_n(&s_gravity_ptr_count, __ATOMIC_RELAXED);
         if (n < 8) {
@@ -1365,6 +1368,33 @@ static bool gl_build_group(uint64_t groups,
     return gl_build_group_ios26_per_icon(groups, listView, iconViewCls, config, isDock);
 }
 
+// iOS 27: the SBIconListView selector hierarchy no longer yields the visible
+// icons (the list API returned 0-1 views), so capture the live SBIconViews
+// straight from SpringBoard's windows and move them with per-icon physics.
+static bool gl_capture_windows_per_icon(uint64_t groups,
+                                        uint64_t iconViewCls,
+                                        CHGravityConfig config)
+{
+    uint64_t appCls = r_class("UIApplication");
+    uint64_t app = r_is_objc_ptr(appCls) ? gl_safe_msg(appCls, "sharedApplication", 0, 0, 0, 0) : 0;
+    if (!r_is_objc_ptr(app)) return false;
+    uint64_t wins = gl_safe_msg(app, "windows", 0, 0, 0, 0);
+    uint64_t wc = gl_array_count(wins);
+    if (wc > 64) wc = 64;
+    for (uint64_t wi = 0; wi < wc; wi++) {
+        uint64_t win = gl_array_object(wins, wi);
+        if (!r_is_objc_ptr(win) || gl_view_is_hidden(win)) continue;
+        uint64_t sample[4] = {0};
+        if (ch_collect_views_main(win, iconViewCls, sample, 4) <= 0) continue;
+        if (gl_build_group_ios26_per_icon(groups, win, iconViewCls, config, false)) {
+            ch_logf("[GRAVITY] Captured live icons from SpringBoard window %llu.\n",
+                   (unsigned long long)wi);
+            return true;
+        }
+    }
+    return false;
+}
+
 static bool gl_gravity_stop_inner(void)
 {
     __atomic_store_n(&s_gravity_ptr_count, 0, __ATOMIC_SEQ_CST);
@@ -1587,6 +1617,15 @@ static bool gl_gravity_apply_inner(CHGravityConfig config)
         return true;
     }
 
+    if (iosMajor >= 27) {
+        // iOS 27: list/snapshot path sees almost no icons; capture the live
+        // SBIconViews straight from SpringBoard windows first.
+        if (gl_capture_windows_per_icon(groups, iconViewCls, config)) {
+            built++;
+            homeBuilt = true;
+        }
+    }
+
     uint64_t currentListView = 0;
     bool homeListResolved = false;
     bool homeCaptureLogged = false;
@@ -1610,28 +1649,11 @@ static bool gl_gravity_apply_inner(CHGravityConfig config)
     }
 
     if (!homeBuilt) {
-        // Last-resort direct window capture: collect visible SBIconViews from
-        // the SpringBoard key window and move them into a full-window overlay.
-        // This bypasses the list-view selector hierarchy that changed on
-        // iOS 27 and returned only one icon view in reporter logs.
-        uint64_t appCls = r_class("UIApplication");
-        uint64_t app = r_is_objc_ptr(appCls) ? gl_safe_msg(appCls, "sharedApplication", 0, 0, 0, 0) : 0;
-        if (r_is_objc_ptr(app)) {
-            ch_logf("[GRAVITY] Direct window icon capture fallback...\n");
-            uint64_t wins = gl_safe_msg(app, "windows", 0, 0, 0, 0);
-            uint64_t wc = gl_array_count(wins);
-            if (wc > 64) wc = 64;
-            for (uint64_t wi = 0; wi < wc && !homeBuilt; wi++) {
-                uint64_t win = gl_array_object(wins, wi);
-                if (!r_is_objc_ptr(win)) continue;
-                uint64_t sample[4] = {0};
-                if (ch_collect_views_main(win, iconViewCls, sample, 4) <= 0) continue;
-                ch_logf("[GRAVITY] Direct window %llu has SBIconViews; capturing live icons...\n", (unsigned long long)wi);
-                if (gl_build_group_ios26_per_icon(groups, win, iconViewCls, config, false)) {
-                    built++;
-                    homeBuilt = true;
-                }
-            }
+        // Fallback: capture the live SBIconViews straight from SpringBoard's
+        // windows (bypasses the list-view selector hierarchy).
+        if (gl_capture_windows_per_icon(groups, iconViewCls, config)) {
+            built++;
+            homeBuilt = true;
         }
     }
 
