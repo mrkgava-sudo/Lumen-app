@@ -194,7 +194,9 @@ final class GravityTweak: ObservableObject {
         stopKeepAlive()
         armed = false
         if UIApplication.shared.applicationState != .active {
-            laramgr.shared.suspendForBackground { }
+            laramgr.shared.suspendForBackground {
+                laramgr.shared.parkCarrierForBackground()
+            }
         }
     }
 
@@ -242,7 +244,9 @@ final class GravityTweak: ObservableObject {
         armed = false
         status = "SpringBoard перезапустился — гравитация сброшена"
         if UIApplication.shared.applicationState != .active {
-            laramgr.shared.suspendForBackground { }
+            laramgr.shared.suspendForBackground {
+                laramgr.shared.parkCarrierForBackground()
+            }
         }
     }
 

@@ -111,6 +111,7 @@ struct LumenApp: App {
             }
         }
         mgr.suspendForBackground {
+            mgr.parkCarrierForBackground()
             if bgTask != .invalid {
                 UIApplication.shared.endBackgroundTask(bgTask)
                 bgTask = .invalid

@@ -490,6 +490,16 @@ final class laramgr: ObservableObject {
         }
     }
 
+    /// Страховка от паники: после ухода в фон принудительно паркуем socket
+    /// carrier (Terminus runtime по умолчанию оставляет его активным, а
+    /// убитый в фоне процесс с активным carrier может уронить ядро).
+    func parkCarrierForBackground() {
+        guard dsready else { return }
+        cleanupQueue.async {
+            _ = ds_suspend_carrier()
+        }
+    }
+
     func terminateForLifecycle() {
         sceneIsActive = false
         sceneResume.invalidate()
