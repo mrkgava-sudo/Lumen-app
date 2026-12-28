@@ -75,9 +75,9 @@ struct LumenApp: App {
     private func handleScenePhase(_ phase: ScenePhase) {
         switch phase {
         case .inactive:
-            suspendForBackground("inactive")
+            if !GravityTweak.shared.isActive { suspendForBackground("inactive") }
         case .background:
-            suspendForBackground("background")
+            if !GravityTweak.shared.isActive { suspendForBackground("background") }
             globallogger.stopcapture()
         case .active:
             globallogger.capture()

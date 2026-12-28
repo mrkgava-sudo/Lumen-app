@@ -81,4 +81,16 @@ enum LumenRuntime {
             }
         }
     }
+
+    /// Тихий вызов: обновление угла и силы гравитации в SpringBoard (наклон телефона).
+    static func tiltGravity(_ angle: Double, _ magnitude: Double) {
+        let mgr = laramgr.shared
+        guard mgr.rcready, !mgr.lifecycleTeardownInFlight, let proc = mgr.sbProc, !proc.isBroken else { return }
+        springBoardQueue.async {
+            guard !proc.isBroken, ch_remote_begin_operation() else { return }
+            defer { ch_remote_end_operation() }
+            ch_remote_set_session(proc)
+            _ = ch_gravity_update_angle(angle, magnitude)
+        }
+    }
 }

@@ -8,6 +8,8 @@
 
 import Foundation
 import Combine
+import CoreMotion
+import QuartzCore
 
 struct GravityParams: Codable, Equatable {
     var includeDock = false
@@ -32,6 +34,19 @@ final class GravityTweak: ObservableObject {
     @Published var busy = false
     @Published var status = ""
 
+    private let motion = CMMotionManager()
+    private let motionQueue: OperationQueue = {
+        let q = OperationQueue()
+        q.maxConcurrentOperationCount = 1
+        q.qualityOfService = .userInitiated
+        return q
+    }()
+    private var tiltRunning = false
+    private var lastAngle = Double.pi / 2
+    private var lastMag = 0.0
+    private var lastSent: CFTimeInterval = 0
+    private var baseMagnitude = 1.0
+
     private init() {
         if let d = UserDefaults.standard.data(forKey: "lumen_gravity_params"),
            let p = try? JSONDecoder().decode(GravityParams.self, from: d) {
@@ -49,8 +64,58 @@ final class GravityTweak: ObservableObject {
 
     /// После респринга гравитации уже нет — сбрасываем только локальный флаг.
     func resetLocalState() {
+        stopTilt()
+        stopKeepAlive()
+        ch_gravity_forget()
         isActive = false
         status = ""
+    }
+
+    // MARK: - Наклон (гироскоп) и фон
+
+    /// Гравитация следует наклону телефона: акселерометр -> угол/сила -> SpringBoard.
+    private func startTilt() {
+        guard motion.isAccelerometerAvailable else { return }
+        baseMagnitude = params.magnitude
+        tiltRunning = true
+        lastAngle = Double.pi / 2
+        lastMag = 0
+        lastSent = 0
+        motion.accelerometerUpdateInterval = 0.05
+        motion.startAccelerometerUpdates(to: motionQueue) { [weak self] data, _ in
+            guard let self, self.tiltRunning, let a = data?.acceleration else { return }
+            // Экран: x вправо, y вниз. Вектор «вниз» на экране = (a.x, -a.y).
+            let sx = a.x
+            let sy = -a.y
+            let horiz = (sx * sx + sy * sy).squareRoot()
+            guard horiz > 0.08 else { return }
+            let angle = atan2(sy, sx)
+            let mag = self.baseMagnitude * max(0.2, min(1.0, horiz))
+            let now = CACurrentMediaTime()
+            if abs(angle - self.lastAngle) < 0.03 && abs(mag - self.lastMag) < 0.02 && now - self.lastSent < 0.5 {
+                return
+            }
+            self.lastAngle = angle
+            self.lastMag = mag
+            self.lastSent = now
+            LumenRuntime.tiltGravity(angle, mag)
+        }
+    }
+
+    private func stopTilt() {
+        guard tiltRunning else { return }
+        tiltRunning = false
+        motion.stopAccelerometerUpdates()
+    }
+
+    /// Пока гравитация активна, приложение остаётся живым в фоне (тихий звук),
+    /// чтобы RemoteCall мог обновлять наклон, пока пользователь на домашнем экране.
+    private func startKeepAlive() {
+        if !kaenabled { toggleka() }
+    }
+
+    private func stopKeepAlive() {
+        if kaenabled { toggleka() }
     }
 
     func apply(completion: @escaping (Bool) -> Void = { _ in }) {
@@ -71,6 +136,10 @@ final class GravityTweak: ObservableObject {
                 self.busy = false
                 self.isActive = ok
                 self.status = ok ? "Гравитация включена" : "Не получилось — смотри журнал"
+                if ok {
+                    self.startTilt()
+                    self.startKeepAlive()
+                }
                 completion(ok)
             }
         }
@@ -80,6 +149,8 @@ final class GravityTweak: ObservableObject {
         let mgr = laramgr.shared
         guard mgr.rcready else {
             isActive = false
+            stopTilt()
+            stopKeepAlive()
             completion(false)
             return
         }
@@ -92,6 +163,10 @@ final class GravityTweak: ObservableObject {
                 self.busy = false
                 self.isActive = !ok
                 self.status = ok ? "Иконки на месте" : "Стоп не прошёл — смотри журнал"
+                if ok {
+                    self.stopTilt()
+                    self.stopKeepAlive()
+                }
                 completion(ok)
             }
         }

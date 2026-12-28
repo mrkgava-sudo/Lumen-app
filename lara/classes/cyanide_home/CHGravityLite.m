@@ -315,6 +315,31 @@ static bool gl_view_is_hidden(uint64_t view)
     return false;
 }
 
+// View is hidden itself or sits inside a hidden ancestor (e.g. pages that are
+// not on screen on iOS 27 stay in the window hierarchy hidden).
+static bool gl_view_chain_hidden(uint64_t view)
+{
+    uint64_t cur = view;
+    for (int depth = 0; depth < 12 && r_is_objc_ptr(cur); depth++) {
+        if (gl_view_is_hidden(cur)) return true;
+        uint64_t parent = gl_safe_msg(cur, "superview", 0, 0, 0, 0);
+        if (!r_is_objc_ptr(parent)) break;
+        cur = parent;
+    }
+    return false;
+}
+
+static bool gl_view_is_descendant(uint64_t view, uint64_t ancestor)
+{
+    if (!r_is_objc_ptr(view) || !r_is_objc_ptr(ancestor)) return false;
+    uint64_t cur = gl_safe_msg(view, "superview", 0, 0, 0, 0);
+    for (int depth = 0; depth < 12 && r_is_objc_ptr(cur); depth++) {
+        if (cur == ancestor) return true;
+        cur = gl_safe_msg(cur, "superview", 0, 0, 0, 0);
+    }
+    return false;
+}
+
 static bool gl_view_has_visible_window_rect(uint64_t view)
 {
     uint64_t window = gl_view_window(view);
@@ -970,7 +995,8 @@ static bool gl_build_group_ios26_per_icon(uint64_t groups,
                                           uint64_t listView,
                                           uint64_t iconViewCls,
                                           CHGravityConfig config,
-                                          bool isDock)
+                                          bool isDock,
+                                          uint64_t excludeDockView)
 {
     enum { ICON_CAP = 256 };
     uint64_t iconViews[ICON_CAP] = {0};
@@ -1009,7 +1035,8 @@ static bool gl_build_group_ios26_per_icon(uint64_t groups,
     uint32_t oldSettle = r_settle_us(0);
     for (int i = 0; i < iconCount; i++) {
         uint64_t icon = iconViews[i];
-        if (!r_is_objc_ptr(icon) || gl_view_is_hidden(icon)) continue;
+        if (!r_is_objc_ptr(icon) || gl_view_chain_hidden(icon)) continue;
+        if (excludeDockView && gl_view_is_descendant(icon, excludeDockView)) continue;
 
         uint64_t parent = gl_safe_msg(icon, "superview", 0, 0, 0, 0);
         GL_CGRect originalFrame;
@@ -1361,11 +1388,11 @@ static bool gl_build_group(uint64_t groups,
                            bool useIOS26Path)
 {
     if (useIOS26Path) {
-        return gl_build_group_ios26_per_icon(groups, listView, iconViewCls, config, isDock);
+        return gl_build_group_ios26_per_icon(groups, listView, iconViewCls, config, isDock, 0);
     }
     if (gl_build_group_snapshot(groups, listView, iconViewCls, config, isDock)) return true;
     ch_logf("[GRAVITY] Snapshot capture failed; trying live-icon fallback...\n");
-    return gl_build_group_ios26_per_icon(groups, listView, iconViewCls, config, isDock);
+    return gl_build_group_ios26_per_icon(groups, listView, iconViewCls, config, isDock, 0);
 }
 
 // iOS 27: the SBIconListView selector hierarchy no longer yields the visible
@@ -1375,6 +1402,17 @@ static bool gl_capture_windows_per_icon(uint64_t groups,
                                         uint64_t iconViewCls,
                                         CHGravityConfig config)
 {
+    // Dock icons live in the same window: exclude them unless asked.
+    uint64_t excludeDock = 0;
+    if (!config.includeDock) {
+        uint64_t ctrl = gl_icon_controller();
+        uint64_t mgr = r_is_objc_ptr(ctrl) ? gl_icon_manager(ctrl) : 0;
+        if (r_is_objc_ptr(ctrl) && r_is_objc_ptr(mgr)) {
+            uint64_t dv = gl_dock_list_view_for_path(ctrl, mgr, false);
+            if (!r_is_objc_ptr(dv)) dv = gl_dock_list_view(ctrl, mgr);
+            if (r_is_objc_ptr(dv)) excludeDock = dv;
+        }
+    }
     uint64_t appCls = r_class("UIApplication");
     uint64_t app = r_is_objc_ptr(appCls) ? gl_safe_msg(appCls, "sharedApplication", 0, 0, 0, 0) : 0;
     if (!r_is_objc_ptr(app)) return false;
@@ -1386,7 +1424,7 @@ static bool gl_capture_windows_per_icon(uint64_t groups,
         if (!r_is_objc_ptr(win) || gl_view_is_hidden(win)) continue;
         uint64_t sample[4] = {0};
         if (ch_collect_views_main(win, iconViewCls, sample, 4) <= 0) continue;
-        if (gl_build_group_ios26_per_icon(groups, win, iconViewCls, config, false)) {
+        if (gl_build_group_ios26_per_icon(groups, win, iconViewCls, config, false, excludeDock)) {
             ch_logf("[GRAVITY] Captured live icons from SpringBoard window %llu.\n",
                    (unsigned long long)wi);
             return true;
