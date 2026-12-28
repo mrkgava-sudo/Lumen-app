@@ -77,9 +77,14 @@ struct LumenApp: App {
         case .inactive:
             if !GravityTweak.shared.isActive { suspendForBackground("inactive") }
         case .background:
-            if !GravityTweak.shared.isActive { suspendForBackground("background") }
+            if GravityTweak.shared.isActive {
+                GravityTweak.shared.scheduleBackgroundAutoRestore()
+            } else {
+                suspendForBackground("background")
+            }
             globallogger.stopcapture()
         case .active:
+            GravityTweak.shared.cancelBackgroundAutoRestore()
             globallogger.capture()
             LumenModel.shared.onForeground()
         @unknown default:

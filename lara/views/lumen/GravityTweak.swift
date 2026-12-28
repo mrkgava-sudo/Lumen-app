@@ -46,6 +46,9 @@ final class GravityTweak: ObservableObject {
     private var lastMag = 0.0
     private var lastSent: CFTimeInterval = 0
     private var baseMagnitude = 1.0
+    private var shakeHits = 0
+    private var lastShake: CFTimeInterval = 0
+    private var bgRestoreItem: DispatchWorkItem?
 
     private init() {
         if let d = UserDefaults.standard.data(forKey: "lumen_gravity_params"),
@@ -64,6 +67,7 @@ final class GravityTweak: ObservableObject {
 
     /// После респринга гравитации уже нет — сбрасываем только локальный флаг.
     func resetLocalState() {
+        cancelBackgroundAutoRestore()
         stopTilt()
         stopKeepAlive()
         ch_gravity_forget()
@@ -81,9 +85,26 @@ final class GravityTweak: ObservableObject {
         lastAngle = Double.pi / 2
         lastMag = 0
         lastSent = 0
-        motion.accelerometerUpdateInterval = 0.05
+        motion.accelerometerUpdateInterval = 0.1
+        shakeHits = 0
         motion.startAccelerometerUpdates(to: motionQueue) { [weak self] data, _ in
             guard let self, self.tiltRunning, let a = data?.acceleration else { return }
+
+            // Встряска -> иконки возвращаются на место.
+            let m = (a.x * a.x + a.y * a.y + a.z * a.z).squareRoot()
+            let now = CACurrentMediaTime()
+            if m > 2.05 {
+                self.shakeHits += 1
+            } else {
+                self.shakeHits = 0
+            }
+            if self.shakeHits >= 1 && now - self.lastShake > 1.6 {
+                self.lastShake = now
+                self.shakeHits = 0
+                DispatchQueue.main.async { self.handleShake() }
+                return
+            }
+
             // Экран: x вправо, y вниз. Вектор «вниз» на экране = (a.x, -a.y).
             let sx = a.x
             let sy = -a.y
@@ -91,14 +112,51 @@ final class GravityTweak: ObservableObject {
             guard horiz > 0.08 else { return }
             let angle = atan2(sy, sx)
             let mag = self.baseMagnitude * max(0.2, min(1.0, horiz))
-            let now = CACurrentMediaTime()
-            if abs(angle - self.lastAngle) < 0.03 && abs(mag - self.lastMag) < 0.02 && now - self.lastSent < 0.5 {
+            if abs(angle - self.lastAngle) < 0.04 && abs(mag - self.lastMag) < 0.03 && now - self.lastSent < 0.6 {
                 return
             }
             self.lastAngle = angle
             self.lastMag = mag
             self.lastSent = now
             LumenRuntime.tiltGravity(angle, mag)
+        }
+    }
+
+    /// Встряхнул телефон — возвращаем иконки и останавливаем гравитацию.
+    private func handleShake() {
+        guard isActive, !busy else { return }
+        status = "Встряска — возвращаю иконки"
+        stop { _ in }
+    }
+
+    // MARK: - Автовозврат в фоне и безопасный уход в фон
+
+    /// Если гравитация осталась включённой в фоне, через 3 минуты вернуть иконки
+    /// и штатно усыпить сессию (чтобы не держать RemoteCall в фоне вечно).
+    func scheduleBackgroundAutoRestore() {
+        cancelBackgroundAutoRestore()
+        let item = DispatchWorkItem { [weak self] in
+            guard let self, self.isActive, !self.busy else { return }
+            self.status = "Автовозврат иконок"
+            self.stop { _ in }
+        }
+        bgRestoreItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 180, execute: item)
+    }
+
+    func cancelBackgroundAutoRestore() {
+        bgRestoreItem?.cancel()
+        bgRestoreItem = nil
+    }
+
+    /// После остановки: выключаем наклон и keep-alive; если приложение в фоне —
+    /// штатно усыпляем сессию (RemoteCall снимается, carrier паркуется).
+    private func finalizeStopped() {
+        cancelBackgroundAutoRestore()
+        stopTilt()
+        stopKeepAlive()
+        if UIApplication.shared.applicationState != .active {
+            laramgr.shared.suspendForBackground { }
         }
     }
 
@@ -149,8 +207,7 @@ final class GravityTweak: ObservableObject {
         let mgr = laramgr.shared
         guard mgr.rcready else {
             isActive = false
-            stopTilt()
-            stopKeepAlive()
+            finalizeStopped()
             completion(false)
             return
         }
@@ -163,10 +220,7 @@ final class GravityTweak: ObservableObject {
                 self.busy = false
                 self.isActive = !ok
                 self.status = ok ? "Иконки на месте" : "Стоп не прошёл — смотри журнал"
-                if ok {
-                    self.stopTilt()
-                    self.stopKeepAlive()
-                }
+                if ok { self.finalizeStopped() }
                 completion(ok)
             }
         }
