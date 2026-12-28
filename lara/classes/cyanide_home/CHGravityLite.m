@@ -1468,16 +1468,37 @@ static bool gl_icon_bundle_id(uint64_t iconView, char *out, size_t outLen)
     return false;
 }
 
-static uint64_t gl_tap_recognizer_for_icon(uint64_t iconView)
+static uint64_t g_glTapCacheIcons[128];
+static uint64_t g_glTapCacheStrings[128];
+static int g_glTapCacheCount = 0;
+
+// Строка bundle id (цель жеста) — кешируется по указателю иконки, чтобы
+// повторное применение не делало заново десятки удалённых вызовов.
+static uint64_t gl_cached_bundle_string(uint64_t iconView)
 {
+    for (int i = 0; i < g_glTapCacheCount; i++) {
+        if (g_glTapCacheIcons[i] == iconView) return g_glTapCacheStrings[i];
+    }
     char bid[128];
     if (!gl_icon_bundle_id(iconView, bid, sizeof(bid))) return 0;
+    uint64_t bidStr = r_nsstr_retained(bid);
+    if (!r_is_objc_ptr(bidStr)) return 0;
+    if (g_glTapCacheCount < 128) {
+        g_glTapCacheIcons[g_glTapCacheCount] = iconView;
+        g_glTapCacheStrings[g_glTapCacheCount] = bidStr;
+        g_glTapCacheCount++;
+    }
+    return bidStr;
+}
+
+static uint64_t gl_tap_recognizer_for_icon(uint64_t iconView)
+{
     if (!gl_lumen_ensure_open_method()) return 0;
     uint64_t tapSel = r_sel("lumenGravityOpen:");
     if (!tapSel) return 0;
     uint64_t UITap = r_class("UITapGestureRecognizer");
     if (!r_is_objc_ptr(UITap)) return 0;
-    uint64_t bidStr = r_nsstr_retained(bid);
+    uint64_t bidStr = gl_cached_bundle_string(iconView);
     if (!r_is_objc_ptr(bidStr)) return 0;
     uint64_t grAlloc = r_msg2_main(UITap, "alloc", 0, 0, 0, 0);
     uint64_t gr = r_is_objc_ptr(grAlloc)
@@ -1554,6 +1575,9 @@ static bool gl_build_group_window_snapshot(uint64_t groups,
             tapsAttached++;
         }
         added++;
+        // Даём главному потоку SpringBoard передышку между иконками —
+        // иначе тяжёлый захват долбит его без пауз и можно словить респринг.
+        usleep(1200);
     }
     r_settle_us(oldSettle);
 
@@ -2076,6 +2100,9 @@ void ch_gravity_forget(void)
 {
     __atomic_store_n(&s_gravity_ptr_count, 0, __ATOMIC_SEQ_CST);
     memset(s_gravity_ptrs, 0, sizeof(s_gravity_ptrs));
+    g_glTapCacheCount = 0;
+    memset(g_glTapCacheIcons, 0, sizeof(g_glTapCacheIcons));
+    memset(g_glTapCacheStrings, 0, sizeof(g_glTapCacheStrings));
 }
 
 bool ch_gravity_apply_ex(bool includeDock, bool allowsRotation, double magnitude, double bounce,
