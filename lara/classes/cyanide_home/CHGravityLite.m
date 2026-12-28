@@ -1511,6 +1511,47 @@ static uint64_t gl_tap_recognizer_for_icon(uint64_t iconView)
     return gr;
 }
 
+static CHGravityConfig g_glLastConfig;
+static bool g_glPaused = false;
+
+// Навешивает физику на items: столкновения, свойства, гравитацию (с регистрацией
+// UIGravityBehavior для наклона). Используется и при захвате, и при «возврате».
+static void gl_add_physics_behaviors(uint64_t animator, uint64_t items, CHGravityConfig config)
+{
+    uint64_t collision = gl_alloc_init_with_items("UICollisionBehavior", items);
+    if (r_is_objc_ptr(collision)) {
+        gl_set_bool(collision, "setTranslatesReferenceBoundsIntoBoundary:", true);
+        if (r_responds_main(collision, "setCollisionMode:")) {
+            r_msg2_main(collision, "setCollisionMode:", 3, 0, 0, 0);
+        }
+        r_msg2_main(animator, "addBehavior:", collision, 0, 0, 0);
+        gl_release(collision);
+    }
+    uint64_t itemBehavior = gl_alloc_init_with_items("UIDynamicItemBehavior", items);
+    if (r_is_objc_ptr(itemBehavior)) {
+        gl_set_double(itemBehavior, "setElasticity:", config.bounce);
+        gl_set_double(itemBehavior, "setFriction:", config.friction);
+        gl_set_double(itemBehavior, "setDensity:", 1.0);
+        gl_set_double(itemBehavior, "setResistance:", config.resistance);
+        gl_set_double(itemBehavior, "setAngularResistance:", config.angularResistance);
+        gl_set_bool(itemBehavior, "setAllowsRotation:", config.allowsRotation);
+        r_msg2_main(animator, "addBehavior:", itemBehavior, 0, 0, 0);
+        gl_release(itemBehavior);
+    }
+    uint64_t gravity = gl_alloc_init_with_items("UIGravityBehavior", items);
+    if (r_is_objc_ptr(gravity)) {
+        gl_set_double(gravity, "setAngle:", M_PI_2);
+        gl_set_double(gravity, "setMagnitude:", config.magnitude);
+        r_msg2_main(animator, "addBehavior:", gravity, 0, 0, 0);
+        int n = __atomic_load_n(&s_gravity_ptr_count, __ATOMIC_RELAXED);
+        if (n < 8) {
+            s_gravity_ptrs[n] = gravity;
+            __atomic_store_n(&s_gravity_ptr_count, n + 1, __ATOMIC_SEQ_CST);
+        }
+        gl_release(gravity);
+    }
+}
+
 // Safe-for-SpringBoard capture: snapshot the visible icons of a window into
 // the overlay and hide the real icons (they stay in their lists, so SB's own
 // layout keeps working). Stop: overlay is removed, hidden icons are unhidden.
@@ -1533,11 +1574,13 @@ static bool gl_build_group_window_snapshot(uint64_t groups,
 
     uint64_t snapshots = gl_new_remote("NSMutableArray");
     uint64_t originalIcons = gl_new_remote("NSMutableArray");
+    uint64_t snapFrames = gl_new_remote("NSMutableArray");
     if (!r_is_objc_ptr(snapshots) || !r_is_objc_ptr(originalIcons)) {
         r_msg2_main(overlay, "removeFromSuperview", 0, 0, 0, 0);
         gl_release(overlay);
         if (snapshots) gl_release(snapshots);
         if (originalIcons) gl_release(originalIcons);
+        if (snapFrames) gl_release(snapFrames);
         return false;
     }
 
@@ -1565,6 +1608,8 @@ static bool gl_build_group_window_snapshot(uint64_t groups,
         r_msg2_main(overlay, "addSubview:", snapshot, 0, 0, 0);
         gl_array_add(originalIcons, icon);
         gl_array_add(snapshots, snapshot);
+        uint64_t frameValW = gl_value_with_rect(iconInOverlay);
+        if (r_is_objc_ptr(frameValW) && r_is_objc_ptr(snapFrames)) gl_array_add(snapFrames, frameValW);
         r_msg2_main(icon, "setHidden:", 1, 0, 0, 0);
         // Тап по снапшоту открывает приложение этой иконки.
         uint64_t tap = gl_tap_recognizer_for_icon(icon);
@@ -1600,40 +1645,7 @@ static bool gl_build_group_window_snapshot(uint64_t groups,
         return false;
     }
 
-    uint64_t collision = gl_alloc_init_with_items("UICollisionBehavior", snapshots);
-    if (r_is_objc_ptr(collision)) {
-        gl_set_bool(collision, "setTranslatesReferenceBoundsIntoBoundary:", true);
-        if (r_responds_main(collision, "setCollisionMode:")) {
-            r_msg2_main(collision, "setCollisionMode:", 3, 0, 0, 0);
-        }
-        r_msg2_main(animator, "addBehavior:", collision, 0, 0, 0);
-        gl_release(collision);
-    }
-
-    uint64_t itemBehavior = gl_alloc_init_with_items("UIDynamicItemBehavior", snapshots);
-    if (r_is_objc_ptr(itemBehavior)) {
-        gl_set_double(itemBehavior, "setElasticity:", config.bounce);
-        gl_set_double(itemBehavior, "setFriction:", config.friction);
-        gl_set_double(itemBehavior, "setDensity:", 1.0);
-        gl_set_double(itemBehavior, "setResistance:", config.resistance);
-        gl_set_double(itemBehavior, "setAngularResistance:", config.angularResistance);
-        gl_set_bool(itemBehavior, "setAllowsRotation:", config.allowsRotation);
-        r_msg2_main(animator, "addBehavior:", itemBehavior, 0, 0, 0);
-        gl_release(itemBehavior);
-    }
-
-    uint64_t gravity = gl_alloc_init_with_items("UIGravityBehavior", snapshots);
-    if (r_is_objc_ptr(gravity)) {
-        gl_set_double(gravity, "setAngle:", M_PI_2);
-        gl_set_double(gravity, "setMagnitude:", config.magnitude);
-        r_msg2_main(animator, "addBehavior:", gravity, 0, 0, 0);
-        int n = __atomic_load_n(&s_gravity_ptr_count, __ATOMIC_RELAXED);
-        if (n < 8) {
-            s_gravity_ptrs[n] = gravity;
-            __atomic_store_n(&s_gravity_ptr_count, n + 1, __ATOMIC_SEQ_CST);
-        }
-        gl_release(gravity);
-    }
+    gl_add_physics_behaviors(animator, snapshots, config);
 
     uint64_t group = gl_new_remote("NSMutableDictionary");
     if (r_is_objc_ptr(group)) {
@@ -1641,6 +1653,7 @@ static bool gl_build_group_window_snapshot(uint64_t groups,
         gl_dict_set(group, "snapshots", snapshots);
         gl_dict_set(group, "originalIcons", originalIcons);
         gl_dict_set(group, "overlay", overlay);
+        if (r_is_objc_ptr(snapFrames)) gl_dict_set(group, "snapFrames", snapFrames);
         gl_array_add(groups, group);
         gl_release(group);
     } else {
@@ -1650,6 +1663,7 @@ static bool gl_build_group_window_snapshot(uint64_t groups,
         gl_release(overlay);
         gl_release(snapshots);
         gl_release(originalIcons);
+        if (snapFrames) gl_release(snapFrames);
         return false;
     }
 
@@ -1659,6 +1673,7 @@ static bool gl_build_group_window_snapshot(uint64_t groups,
     gl_release(overlay);
     gl_release(snapshots);
     gl_release(originalIcons);
+    if (snapFrames) gl_release(snapFrames);
     return true;
 }
 
@@ -1792,6 +1807,98 @@ bool ch_gravity_stop(void)
     return ok;
 }
 
+// «Пауза» для встряски: физика снимается, иконки возвращаются на место,
+// но оверлей со снапшотами и жестами остаётся (скрыт). Быстрый и лёгкий
+// путь без повторного захвата.
+static bool gl_gravity_pause_inner(void)
+{
+    uint64_t ctrl = gl_icon_controller();
+    if (!r_is_objc_ptr(ctrl)) return false;
+    uint64_t state = gl_get_state(ctrl);
+    if (!r_is_objc_ptr(state)) return false;
+    uint64_t groups = gl_dict_get(state, "groups");
+    uint64_t count = gl_array_count(groups);
+    if (count > 64) count = 64;
+    for (uint64_t i = 0; i < count; i++) {
+        uint64_t group = gl_array_object(groups, i);
+        uint64_t animator = gl_dict_get(group, "animator");
+        uint64_t overlay = gl_dict_get(group, "overlay");
+        uint64_t originalIcons = gl_dict_get(group, "originalIcons");
+        if (r_is_objc_ptr(animator)) r_msg2_main(animator, "removeAllBehaviors", 0, 0, 0, 0);
+        gl_unhide_icon_array(originalIcons);
+        if (r_is_objc_ptr(overlay)) r_msg2_main(overlay, "setHidden:", 1, 0, 0, 0);
+    }
+    __atomic_store_n(&s_gravity_ptr_count, 0, __ATOMIC_SEQ_CST);
+    memset(s_gravity_ptrs, 0, sizeof(s_gravity_ptrs));
+    g_glPaused = true;
+    return true;
+}
+
+// «Возврат» после встряски: снапшоты — на исходные места, иконки снова
+// прячутся, физика навешивается заново на те же объекты (без захвата).
+static bool gl_gravity_resume_inner(void)
+{
+    uint64_t ctrl = gl_icon_controller();
+    if (!r_is_objc_ptr(ctrl)) return false;
+    uint64_t state = gl_get_state(ctrl);
+    if (!r_is_objc_ptr(state)) return false;
+    uint64_t groups = gl_dict_get(state, "groups");
+    uint64_t count = gl_array_count(groups);
+    if (count > 64) count = 64;
+    __atomic_store_n(&s_gravity_ptr_count, 0, __ATOMIC_SEQ_CST);
+    memset(s_gravity_ptrs, 0, sizeof(s_gravity_ptrs));
+    for (uint64_t i = 0; i < count; i++) {
+        uint64_t group = gl_array_object(groups, i);
+        uint64_t animator = gl_dict_get(group, "animator");
+        uint64_t snapshots = gl_dict_get(group, "snapshots");
+        uint64_t overlay = gl_dict_get(group, "overlay");
+        uint64_t originalIcons = gl_dict_get(group, "originalIcons");
+        uint64_t snapFrames = gl_dict_get(group, "snapFrames");
+        if (!r_is_objc_ptr(animator) || !r_is_objc_ptr(snapshots)) continue;
+        uint64_t n = gl_array_count(snapshots);
+        if (n > 256) n = 256;
+        for (uint64_t j = 0; j < n; j++) {
+            uint64_t sv = gl_array_object(snapshots, j);
+            if (!r_is_objc_ptr(sv)) continue;
+            GL_CGRect fr;
+            uint64_t fv = r_is_objc_ptr(snapFrames) ? gl_array_object(snapFrames, j) : 0;
+            gl_reset_transform(sv);
+            if (gl_rect_from_value(fv, &fr)) gl_set_rect(sv, "setFrame:", fr);
+        }
+        if (r_is_objc_ptr(overlay)) {
+            r_msg2_main(overlay, "setHidden:", 0, 0, 0, 0);
+            r_msg2_main(overlay, "setUserInteractionEnabled:", 1, 0, 0, 0);
+        }
+        uint64_t oi = gl_array_count(originalIcons);
+        if (oi > 256) oi = 256;
+        for (uint64_t j = 0; j < oi; j++) {
+            uint64_t ic = gl_array_object(originalIcons, j);
+            if (r_is_objc_ptr(ic)) r_msg2_main(ic, "setHidden:", 1, 0, 0, 0);
+        }
+        gl_add_physics_behaviors(animator, snapshots, g_glLastConfig);
+    }
+    g_glPaused = false;
+    return true;
+}
+
+bool ch_gravity_pause(void)
+{
+    int oldMode = r_settle_get_mode();
+    r_settle_set_mode(2);
+    bool ok = gl_gravity_pause_inner();
+    r_settle_set_mode(oldMode);
+    return ok;
+}
+
+bool ch_gravity_resume(void)
+{
+    int oldMode = r_settle_get_mode();
+    r_settle_set_mode(2);
+    bool ok = gl_gravity_resume_inner();
+    r_settle_set_mode(oldMode);
+    return ok;
+}
+
 static bool gl_gravity_apply_inner(CHGravityConfig config)
 {
     if (config.magnitude <= 0.0) config.magnitude = 1.0;
@@ -1801,6 +1908,8 @@ static bool gl_gravity_apply_inner(CHGravityConfig config)
     if (config.friction > 1.0) config.friction = 1.0;
     if (config.resistance < 0.0) config.resistance = 0.0;
     if (config.explosionForce <= 0.0) config.explosionForce = 1.0;
+    g_glLastConfig = config;
+    g_glPaused = false;
 
     uint64_t ctrl = gl_icon_controller();
     if (!r_is_objc_ptr(ctrl)) {
@@ -2103,6 +2212,7 @@ void ch_gravity_forget(void)
     g_glTapCacheCount = 0;
     memset(g_glTapCacheIcons, 0, sizeof(g_glTapCacheIcons));
     memset(g_glTapCacheStrings, 0, sizeof(g_glTapCacheStrings));
+    g_glPaused = false;
 }
 
 bool ch_gravity_apply_ex(bool includeDock, bool allowsRotation, double magnitude, double bounce,

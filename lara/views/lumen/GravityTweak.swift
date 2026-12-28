@@ -132,8 +132,31 @@ final class GravityTweak: ObservableObject {
             stopInternal(keepWatching: true) { _ in }
         } else if armed {
             status = "Встряска — снова гравитация"
-            armed = false
-            apply()
+            resumeFromShake()
+        }
+    }
+
+    /// Второе встряхивание: возвращаем гравитацию без повторного захвата
+    /// (снапшоты и жесты уже на месте — только снова включаем физику).
+    private func resumeFromShake() {
+        let mgr = laramgr.shared
+        guard mgr.rcready else {
+            armed = true
+            status = "Сессия пропала — нажми «Применить» заново"
+            return
+        }
+        busy = true
+        status = "Возвращаю гравитацию…"
+        LumenRuntime.runSpringBoard(mgr, name: "Lumen Gravity Resume") {
+            ch_gravity_resume()
+        } completion: { ok in
+            DispatchQueue.main.async {
+                self.busy = false
+                self.isActive = ok
+                self.armed = !ok
+                self.status = ok ? "Гравитация снова включена" : "Не получилось — нажми «Применить» заново"
+                if ok { self.startWatchdog() }
+            }
         }
     }
 
@@ -150,8 +173,7 @@ final class GravityTweak: ObservableObject {
                 self.stop { _ in }
             } else if self.armed {
                 self.armed = false
-                self.status = ""
-                self.finalizeStopped()
+                self.stop { _ in }
             }
         }
         bgRestoreItem = item
@@ -283,8 +305,8 @@ final class GravityTweak: ObservableObject {
         }
         busy = true
         status = "Останавливаю…"
-        LumenRuntime.runSpringBoard(mgr, name: "Lumen Gravity Stop") {
-            ch_gravity_stop()
+        LumenRuntime.runSpringBoard(mgr, name: keepWatching ? "Lumen Gravity Pause" : "Lumen Gravity Stop") {
+            keepWatching ? ch_gravity_pause() : ch_gravity_stop()
         } completion: { ok in
             DispatchQueue.main.async {
                 self.busy = false
