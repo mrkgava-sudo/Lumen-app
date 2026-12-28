@@ -82,11 +82,27 @@ enum LumenRuntime {
         }
     }
 
+    private static let tiltLock = NSLock()
+    private static var tiltPending = false
+
     /// Тихий вызов: обновление угла и силы гравитации в SpringBoard (наклон телефона).
+    /// Один вызов в полёте — очередь не копится и SpringBoard не лагает.
     static func tiltGravity(_ angle: Double, _ magnitude: Double) {
         let mgr = laramgr.shared
         guard mgr.rcready, !mgr.lifecycleTeardownInFlight, let proc = mgr.sbProc, !proc.isBroken else { return }
+        tiltLock.lock()
+        if tiltPending {
+            tiltLock.unlock()
+            return
+        }
+        tiltPending = true
+        tiltLock.unlock()
         springBoardQueue.async {
+            defer {
+                tiltLock.lock()
+                tiltPending = false
+                tiltLock.unlock()
+            }
             guard !proc.isBroken, ch_remote_begin_operation() else { return }
             defer { ch_remote_end_operation() }
             ch_remote_set_session(proc)

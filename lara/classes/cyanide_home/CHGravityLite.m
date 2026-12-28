@@ -2066,7 +2066,7 @@ bool ch_gravity_update_angle(double angle, double magnitude)
         uint64_t gb = s_gravity_ptrs[i];
         if (!r_is_objc_ptr(gb)) continue;
         gl_set_double(gb, "setAngle:", angle);
-        gl_set_double(gb, "setMagnitude:", magnitude);
+        if (magnitude > 0.0) gl_set_double(gb, "setMagnitude:", magnitude);
     }
     r_settle_us(oldSettle);
     return true;

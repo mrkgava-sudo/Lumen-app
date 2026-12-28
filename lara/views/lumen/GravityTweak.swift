@@ -89,7 +89,7 @@ final class GravityTweak: ObservableObject {
         lastAngle = Double.pi / 2
         lastMag = 0
         lastSent = 0
-        motion.accelerometerUpdateInterval = 0.1
+        motion.accelerometerUpdateInterval = 0.15
         shakeHits = 0
         motion.startAccelerometerUpdates(to: motionQueue) { [weak self] data, _ in
             guard let self, self.tiltRunning, let a = data?.acceleration else { return }
@@ -115,14 +115,12 @@ final class GravityTweak: ObservableObject {
             let horiz = (sx * sx + sy * sy).squareRoot()
             guard horiz > 0.08 else { return }
             let angle = atan2(sy, sx)
-            let mag = self.baseMagnitude * max(0.2, min(1.0, horiz))
-            if abs(angle - self.lastAngle) < 0.04 && abs(mag - self.lastMag) < 0.03 && now - self.lastSent < 0.6 {
-                return
-            }
+            // Реже шлём в SpringBoard: только заметное изменение наклона,
+            // и не чаще раза в секунду — иначе телефон начинает лагать.
+            if abs(angle - self.lastAngle) < 0.06 && now - self.lastSent < 1.0 { return }
             self.lastAngle = angle
-            self.lastMag = mag
             self.lastSent = now
-            LumenRuntime.tiltGravity(angle, mag)
+            LumenRuntime.tiltGravity(angle, -1.0)
         }
     }
 
