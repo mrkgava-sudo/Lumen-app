@@ -1447,15 +1447,23 @@ static bool gl_icon_bundle_id(uint64_t iconView, char *out, size_t outLen)
     if (!out || outLen == 0) return false;
     out[0] = 0;
     uint64_t iconObj = gl_safe_msg(iconView, "icon", 0, 0, 0, 0);
-    uint64_t targets[2] = { iconObj, iconView };
-    const char *sels[2] = { "applicationBundleIdentifier", "bundleIdentifier" };
-    for (int t = 0; t < 2; t++) {
-        uint64_t obj = targets[t];
-        if (!r_is_objc_ptr(obj)) continue;
-        for (int i = 0; i < 2; i++) {
-            uint64_t strObj = gl_safe_msg(obj, sels[i], 0, 0, 0, 0);
-            if (r_is_objc_ptr(strObj) && r_read_nsstring(strObj, out, outLen) && out[0]) return true;
+    if (!r_is_objc_ptr(iconObj)) return false;
+    // SBIcon -> application -> bundleIdentifier (как в CHSBCustomizer)
+    if (r_responds_main(iconObj, "application")) {
+        uint64_t app = gl_safe_msg(iconObj, "application", 0, 0, 0, 0);
+        if (r_is_objc_ptr(app) && r_responds_main(app, "bundleIdentifier")) {
+            uint64_t value = gl_safe_msg(app, "bundleIdentifier", 0, 0, 0, 0);
+            if (r_is_objc_ptr(value) && r_read_nsstring(value, out, outLen) && out[0]) return true;
         }
+    }
+    // Запасные варианты — напрямую у SBIcon.
+    if (r_responds_main(iconObj, "applicationBundleIdentifier")) {
+        uint64_t value = gl_safe_msg(iconObj, "applicationBundleIdentifier", 0, 0, 0, 0);
+        if (r_is_objc_ptr(value) && r_read_nsstring(value, out, outLen) && out[0]) return true;
+    }
+    if (r_responds_main(iconObj, "bundleIdentifier")) {
+        uint64_t value = gl_safe_msg(iconObj, "bundleIdentifier", 0, 0, 0, 0);
+        if (r_is_objc_ptr(value) && r_read_nsstring(value, out, outLen) && out[0]) return true;
     }
     return false;
 }
@@ -1513,6 +1521,7 @@ static bool gl_build_group_window_snapshot(uint64_t groups,
     }
 
     int added = 0;
+    int tapsAttached = 0;
     uint32_t oldSettle = r_settle_us(0);
     for (int i = 0; i < iconCount; i++) {
         uint64_t icon = itemViews[i];
@@ -1542,6 +1551,7 @@ static bool gl_build_group_window_snapshot(uint64_t groups,
             r_msg2_main(snapshot, "setUserInteractionEnabled:", 1, 0, 0, 0);
             r_msg2_main(snapshot, "addGestureRecognizer:", tap, 0, 0, 0);
             r_release(tap);
+            tapsAttached++;
         }
         added++;
     }
@@ -1619,8 +1629,8 @@ static bool gl_build_group_window_snapshot(uint64_t groups,
         return false;
     }
 
-    ch_logf("[GRAVITY] Captured %d live snapshot(s) from SpringBoard window (%.0f×%.0f pt)\n",
-           added, overlayFrame.w, overlayFrame.h);
+    ch_logf("[GRAVITY] Captured %d live snapshot(s) from SpringBoard window (%.0f×%.0f pt), taps=%d\n",
+           added, overlayFrame.w, overlayFrame.h, tapsAttached);
     gl_release(animator);
     gl_release(overlay);
     gl_release(snapshots);
