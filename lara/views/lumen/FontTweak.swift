@@ -167,6 +167,8 @@ final class FontTweak: ObservableObject {
         } catch {
             return Outcome(ok: false, message: "Не удалось сохранить оригинал")
         }
+        // Отпечаток всегда считаем с бэкапа (первый оригинал), а не с текущего файла.
+        let backupSha = (try? Data(contentsOf: backup)).map { Self.sha256($0) } ?? Self.sha256(original)
 
         // 2) Адаптация под оси системного шрифта (и каждое лицо коллекции для часов).
         var outBuf = [CChar](repeating: 0, count: 1024)
@@ -197,7 +199,7 @@ final class FontTweak: ObservableObject {
         // 3) Журнал: стадия writing — до первой записи в файл.
         let journal = TweakJournal.shared
         journal.beginWriting(target: target.path, sourceName: source.lastPathComponent,
-                             originalSHA256: Self.sha256(original), patchedSHA256: Self.sha256(patched))
+                             originalSHA256: backupSha, patchedSHA256: Self.sha256(patched))
 
         // 4) Запись.
         let res = mgr.lara_overwritefile(target: target.path, data: patched)
@@ -232,6 +234,12 @@ final class FontTweak: ObservableObject {
         guard mgr.vfsready || mgr.sbxready else { return false }
         let backup = backupURL(for: targetPath)
         guard let original = try? Data(contentsOf: backup), !original.isEmpty else { return false }
+        // Защита: откатываемся только если бэкап совпадает с записанным отпечатком.
+        if let entry = TweakJournal.shared.entry(for: targetPath),
+           !entry.originalSHA256.isEmpty,
+           entry.originalSHA256 != Self.sha256(original) {
+            return false
+        }
         let res = mgr.lara_overwritefile(target: targetPath, data: original)
         guard res.ok else { return false }
         if let check = readTarget(targetPath) {

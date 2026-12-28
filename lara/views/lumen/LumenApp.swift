@@ -75,9 +75,9 @@ struct LumenApp: App {
     private func handleScenePhase(_ phase: ScenePhase) {
         switch phase {
         case .inactive:
-            if !GravityTweak.shared.isActive { suspendForBackground("inactive") }
+            if !GravityTweak.shared.isActive && !GravityTweak.shared.armed { suspendForBackground("inactive") }
         case .background:
-            if GravityTweak.shared.isActive {
+            if GravityTweak.shared.isActive || GravityTweak.shared.armed {
                 GravityTweak.shared.scheduleBackgroundAutoRestore()
             } else {
                 suspendForBackground("background")

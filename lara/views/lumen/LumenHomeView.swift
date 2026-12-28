@@ -215,6 +215,11 @@ struct LumenHomeView: View {
                     .font(LumenTheme.mono(11))
                     .foregroundStyle(LumenTheme.sub)
             }
+            if gravity.armed && !gravity.isActive {
+                Text("Встряхни телефон ещё раз — гравитация вернётся")
+                    .font(LumenTheme.mono(11))
+                    .foregroundStyle(LumenTheme.accent)
+            }
 
             Button {
                 withAnimation(.easeInOut(duration: 0.2)) { showGravityParams.toggle() }

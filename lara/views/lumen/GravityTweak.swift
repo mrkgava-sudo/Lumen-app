@@ -31,6 +31,7 @@ final class GravityTweak: ObservableObject {
         didSet { persist() }
     }
     @Published var isActive = false
+    @Published var armed = false
     @Published var busy = false
     @Published var status = ""
 
@@ -72,6 +73,7 @@ final class GravityTweak: ObservableObject {
         stopKeepAlive()
         ch_gravity_forget()
         isActive = false
+        armed = false
         status = ""
     }
 
@@ -122,11 +124,17 @@ final class GravityTweak: ObservableObject {
         }
     }
 
-    /// Встряхнул телефон — возвращаем иконки и останавливаем гравитацию.
+    /// Встряхнул телефон — переключаем: иконки на место / снова гравитация.
     private func handleShake() {
-        guard isActive, !busy else { return }
-        status = "Встряска — возвращаю иконки"
-        stop { _ in }
+        guard !busy else { return }
+        if isActive {
+            status = "Встряска — возвращаю иконки"
+            stopInternal(keepWatching: true) { _ in }
+        } else if armed {
+            status = "Встряска — снова гравитация"
+            armed = false
+            apply()
+        }
     }
 
     // MARK: - Автовозврат в фоне и безопасный уход в фон
@@ -136,9 +144,15 @@ final class GravityTweak: ObservableObject {
     func scheduleBackgroundAutoRestore() {
         cancelBackgroundAutoRestore()
         let item = DispatchWorkItem { [weak self] in
-            guard let self, self.isActive, !self.busy else { return }
-            self.status = "Автовозврат иконок"
-            self.stop { _ in }
+            guard let self, !self.busy else { return }
+            if self.isActive {
+                self.status = "Автовозврат иконок"
+                self.stop { _ in }
+            } else if self.armed {
+                self.armed = false
+                self.status = ""
+                self.finalizeStopped()
+            }
         }
         bgRestoreItem = item
         DispatchQueue.main.asyncAfter(deadline: .now() + 180, execute: item)
@@ -155,6 +169,7 @@ final class GravityTweak: ObservableObject {
         cancelBackgroundAutoRestore()
         stopTilt()
         stopKeepAlive()
+        armed = false
         if UIApplication.shared.applicationState != .active {
             laramgr.shared.suspendForBackground { }
         }
@@ -195,6 +210,7 @@ final class GravityTweak: ObservableObject {
                 self.isActive = ok
                 self.status = ok ? "Гравитация включена" : "Не получилось — смотри журнал"
                 if ok {
+                    self.armed = false
                     self.startTilt()
                     self.startKeepAlive()
                 }
@@ -204,10 +220,14 @@ final class GravityTweak: ObservableObject {
     }
 
     func stop(completion: @escaping (Bool) -> Void = { _ in }) {
+        stopInternal(keepWatching: false, completion: completion)
+    }
+
+    private func stopInternal(keepWatching: Bool, completion: @escaping (Bool) -> Void) {
         let mgr = laramgr.shared
         guard mgr.rcready else {
             isActive = false
-            finalizeStopped()
+            if keepWatching { armed = true } else { finalizeStopped() }
             completion(false)
             return
         }
@@ -219,8 +239,17 @@ final class GravityTweak: ObservableObject {
             DispatchQueue.main.async {
                 self.busy = false
                 self.isActive = !ok
-                self.status = ok ? "Иконки на месте" : "Стоп не прошёл — смотри журнал"
-                if ok { self.finalizeStopped() }
+                if ok {
+                    if keepWatching {
+                        self.armed = true
+                        self.status = "Иконки на месте — встряхни ещё раз для гравитации"
+                    } else {
+                        self.status = "Иконки на месте"
+                        self.finalizeStopped()
+                    }
+                } else {
+                    self.status = "Стоп не прошёл — смотри журнал"
+                }
                 completion(ok)
             }
         }

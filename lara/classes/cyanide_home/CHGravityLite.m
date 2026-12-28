@@ -340,6 +340,18 @@ static bool gl_view_is_descendant(uint64_t view, uint64_t ancestor)
     return false;
 }
 
+// Dock list view to exclude from window capture when the dock is not requested.
+static uint64_t gl_exclude_dock_view(CHGravityConfig config)
+{
+    if (config.includeDock) return 0;
+    uint64_t ctrl = gl_icon_controller();
+    uint64_t mgr = r_is_objc_ptr(ctrl) ? gl_icon_manager(ctrl) : 0;
+    if (!r_is_objc_ptr(ctrl) || !r_is_objc_ptr(mgr)) return 0;
+    uint64_t dv = gl_dock_list_view_for_path(ctrl, mgr, false);
+    if (!r_is_objc_ptr(dv)) dv = gl_dock_list_view(ctrl, mgr);
+    return r_is_objc_ptr(dv) ? dv : 0;
+}
+
 static bool gl_view_has_visible_window_rect(uint64_t view)
 {
     uint64_t window = gl_view_window(view);
@@ -1398,21 +1410,174 @@ static bool gl_build_group(uint64_t groups,
 // iOS 27: the SBIconListView selector hierarchy no longer yields the visible
 // icons (the list API returned 0-1 views), so capture the live SBIconViews
 // straight from SpringBoard's windows and move them with per-icon physics.
+// Safe-for-SpringBoard capture: snapshot the visible icons of a window into
+// the overlay and hide the real icons (they stay in their lists, so SB's own
+// layout keeps working). Stop: overlay is removed, hidden icons are unhidden.
+static bool gl_build_group_window_snapshot(uint64_t groups,
+                                           uint64_t window,
+                                           uint64_t iconViewCls,
+                                           CHGravityConfig config,
+                                           uint64_t excludeDockView)
+{
+    enum { ICON_CAP = 256 };
+    uint64_t itemViews[ICON_CAP] = {0};
+    int iconCount = ch_collect_views_main(window, iconViewCls, itemViews, ICON_CAP);
+    if (iconCount <= 0) return false;
+
+    GL_CGRect overlayFrame = {0};
+    uint64_t overlay = gl_overlay_for_list_view_ios26_legacy(window, &overlayFrame);
+    if (!r_is_objc_ptr(overlay)) return false;
+    GL_CGRect overlayBounds = {0.0, 0.0, overlayFrame.w, overlayFrame.h};
+
+    uint64_t snapshots = gl_new_remote("NSMutableArray");
+    uint64_t originalIcons = gl_new_remote("NSMutableArray");
+    if (!r_is_objc_ptr(snapshots) || !r_is_objc_ptr(originalIcons)) {
+        r_msg2_main(overlay, "removeFromSuperview", 0, 0, 0, 0);
+        gl_release(overlay);
+        if (snapshots) gl_release(snapshots);
+        if (originalIcons) gl_release(originalIcons);
+        return false;
+    }
+
+    int added = 0;
+    uint32_t oldSettle = r_settle_us(0);
+    for (int i = 0; i < iconCount; i++) {
+        uint64_t icon = itemViews[i];
+        if (!r_is_objc_ptr(icon) || gl_view_chain_hidden(icon)) continue;
+        if (excludeDockView && gl_view_is_descendant(icon, excludeDockView)) continue;
+
+        GL_CGRect iconBounds;
+        GL_CGRect iconInOverlay;
+        if (!gl_get_rect(icon, "bounds", &iconBounds) || !gl_rect_valid(iconBounds)) continue;
+        if (!gl_convert_rect_to_view(icon, iconBounds, overlay, &iconInOverlay) ||
+            !gl_rect_valid(iconInOverlay)) continue;
+        if (!gl_rect_overlaps_bounds(iconInOverlay, overlayBounds)) continue;
+
+        bool widgetSizedItem = (iconInOverlay.w >= 88.0 || iconInOverlay.h >= 88.0);
+        if (!widgetSizedItem) {
+            iconInOverlay = gl_rect_scale_about_center(iconInOverlay, kGravityLiteSnapshotScale);
+        }
+        uint64_t snapshot = gl_snapshot_for_view(icon, iconBounds, iconInOverlay, false, false);
+        if (!r_is_objc_ptr(snapshot)) continue;
+        r_msg2_main(overlay, "addSubview:", snapshot, 0, 0, 0);
+        gl_array_add(originalIcons, icon);
+        gl_array_add(snapshots, snapshot);
+        r_msg2_main(icon, "setHidden:", 1, 0, 0, 0);
+        added++;
+    }
+    r_settle_us(oldSettle);
+
+    if (added <= 0) {
+        gl_unhide_icon_array(originalIcons);
+        r_msg2_main(overlay, "removeFromSuperview", 0, 0, 0, 0);
+        gl_release(overlay);
+        gl_release(snapshots);
+        gl_release(originalIcons);
+        return false;
+    }
+
+    uint64_t animator = gl_animator_for_reference_view(overlay);
+    if (!r_is_objc_ptr(animator)) {
+        gl_unhide_icon_array(originalIcons);
+        r_msg2_main(overlay, "removeFromSuperview", 0, 0, 0, 0);
+        gl_release(overlay);
+        gl_release(snapshots);
+        gl_release(originalIcons);
+        return false;
+    }
+
+    uint64_t collision = gl_alloc_init_with_items("UICollisionBehavior", snapshots);
+    if (r_is_objc_ptr(collision)) {
+        gl_set_bool(collision, "setTranslatesReferenceBoundsIntoBoundary:", true);
+        if (r_responds_main(collision, "setCollisionMode:")) {
+            r_msg2_main(collision, "setCollisionMode:", 3, 0, 0, 0);
+        }
+        r_msg2_main(animator, "addBehavior:", collision, 0, 0, 0);
+        gl_release(collision);
+    }
+
+    uint64_t itemBehavior = gl_alloc_init_with_items("UIDynamicItemBehavior", snapshots);
+    if (r_is_objc_ptr(itemBehavior)) {
+        gl_set_double(itemBehavior, "setElasticity:", config.bounce);
+        gl_set_double(itemBehavior, "setFriction:", config.friction);
+        gl_set_double(itemBehavior, "setDensity:", 1.0);
+        gl_set_double(itemBehavior, "setResistance:", config.resistance);
+        gl_set_double(itemBehavior, "setAngularResistance:", config.angularResistance);
+        gl_set_bool(itemBehavior, "setAllowsRotation:", config.allowsRotation);
+        r_msg2_main(animator, "addBehavior:", itemBehavior, 0, 0, 0);
+        gl_release(itemBehavior);
+    }
+
+    uint64_t gravity = gl_alloc_init_with_items("UIGravityBehavior", snapshots);
+    if (r_is_objc_ptr(gravity)) {
+        gl_set_double(gravity, "setAngle:", M_PI_2);
+        gl_set_double(gravity, "setMagnitude:", config.magnitude);
+        r_msg2_main(animator, "addBehavior:", gravity, 0, 0, 0);
+        int n = __atomic_load_n(&s_gravity_ptr_count, __ATOMIC_RELAXED);
+        if (n < 8) {
+            s_gravity_ptrs[n] = gravity;
+            __atomic_store_n(&s_gravity_ptr_count, n + 1, __ATOMIC_SEQ_CST);
+        }
+        gl_release(gravity);
+    }
+
+    uint64_t group = gl_new_remote("NSMutableDictionary");
+    if (r_is_objc_ptr(group)) {
+        gl_dict_set(group, "animator", animator);
+        gl_dict_set(group, "snapshots", snapshots);
+        gl_dict_set(group, "originalIcons", originalIcons);
+        gl_dict_set(group, "overlay", overlay);
+        gl_array_add(groups, group);
+        gl_release(group);
+    } else {
+        gl_unhide_icon_array(originalIcons);
+        r_msg2_main(overlay, "removeFromSuperview", 0, 0, 0, 0);
+        gl_release(animator);
+        gl_release(overlay);
+        gl_release(snapshots);
+        gl_release(originalIcons);
+        return false;
+    }
+
+    ch_logf("[GRAVITY] Captured %d live snapshot(s) from SpringBoard window (%.0f×%.0f pt)\n",
+           added, overlayFrame.w, overlayFrame.h);
+    gl_release(animator);
+    gl_release(overlay);
+    gl_release(snapshots);
+    gl_release(originalIcons);
+    return true;
+}
+
+static bool gl_capture_windows_snapshot(uint64_t groups,
+                                        uint64_t iconViewCls,
+                                        CHGravityConfig config)
+{
+    uint64_t excludeDock = gl_exclude_dock_view(config);
+    uint64_t appCls = r_class("UIApplication");
+    uint64_t app = r_is_objc_ptr(appCls) ? gl_safe_msg(appCls, "sharedApplication", 0, 0, 0, 0) : 0;
+    if (!r_is_objc_ptr(app)) return false;
+    uint64_t wins = gl_safe_msg(app, "windows", 0, 0, 0, 0);
+    uint64_t wc = gl_array_count(wins);
+    if (wc > 64) wc = 64;
+    for (uint64_t wi = 0; wi < wc; wi++) {
+        uint64_t win = gl_array_object(wins, wi);
+        if (!r_is_objc_ptr(win) || gl_view_is_hidden(win)) continue;
+        uint64_t sample[4] = {0};
+        if (ch_collect_views_main(win, iconViewCls, sample, 4) <= 0) continue;
+        if (gl_build_group_window_snapshot(groups, win, iconViewCls, config, excludeDock)) {
+            ch_logf("[GRAVITY] Window snapshot from window %llu.\n", (unsigned long long)wi);
+            return true;
+        }
+    }
+    return false;
+}
+
 static bool gl_capture_windows_per_icon(uint64_t groups,
                                         uint64_t iconViewCls,
                                         CHGravityConfig config)
 {
     // Dock icons live in the same window: exclude them unless asked.
-    uint64_t excludeDock = 0;
-    if (!config.includeDock) {
-        uint64_t ctrl = gl_icon_controller();
-        uint64_t mgr = r_is_objc_ptr(ctrl) ? gl_icon_manager(ctrl) : 0;
-        if (r_is_objc_ptr(ctrl) && r_is_objc_ptr(mgr)) {
-            uint64_t dv = gl_dock_list_view_for_path(ctrl, mgr, false);
-            if (!r_is_objc_ptr(dv)) dv = gl_dock_list_view(ctrl, mgr);
-            if (r_is_objc_ptr(dv)) excludeDock = dv;
-        }
-    }
+    uint64_t excludeDock = gl_exclude_dock_view(config);
     uint64_t appCls = r_class("UIApplication");
     uint64_t app = r_is_objc_ptr(appCls) ? gl_safe_msg(appCls, "sharedApplication", 0, 0, 0, 0) : 0;
     if (!r_is_objc_ptr(app)) return false;
@@ -1656,9 +1821,16 @@ static bool gl_gravity_apply_inner(CHGravityConfig config)
     }
 
     if (iosMajor >= 27) {
-        // iOS 27: list/snapshot path sees almost no icons; capture the live
-        // SBIconViews straight from SpringBoard windows first.
-        if (gl_capture_windows_per_icon(groups, iconViewCls, config)) {
+        // iOS 27: list/snapshot path sees almost no icons. Capture visible
+        // icons from SpringBoard windows: snapshot them into the overlay and
+        // hide the real ones (SpringBoard keeps its own layout intact).
+        // Fallback: reparent the live icon views.
+        bool captured27 = gl_capture_windows_snapshot(groups, iconViewCls, config);
+        if (!captured27) {
+            ch_logf("[GRAVITY] Window snapshot failed; trying live-icon window capture...\n");
+            captured27 = gl_capture_windows_per_icon(groups, iconViewCls, config);
+        }
+        if (captured27) {
             built++;
             homeBuilt = true;
         }
@@ -1687,9 +1859,12 @@ static bool gl_gravity_apply_inner(CHGravityConfig config)
     }
 
     if (!homeBuilt) {
-        // Fallback: capture the live SBIconViews straight from SpringBoard's
-        // windows (bypasses the list-view selector hierarchy).
-        if (gl_capture_windows_per_icon(groups, iconViewCls, config)) {
+        // Fallback: capture visible icons straight from SpringBoard's windows
+        // (snapshot first, live-icon reparent last).
+        if (gl_capture_windows_snapshot(groups, iconViewCls, config)) {
+            built++;
+            homeBuilt = true;
+        } else if (gl_capture_windows_per_icon(groups, iconViewCls, config)) {
             built++;
             homeBuilt = true;
         }
