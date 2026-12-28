@@ -60,6 +60,14 @@ final class LumenModel: ObservableObject {
         }
     }
 
+    /// Автозапуск эксплойта сразу при открытии приложения (если поддерживается
+    /// и сессии ещё нет) — не надо ждать нажатия «Запустить».
+    func autoStartIfNeeded() {
+        guard supported, !mgr.dsready, !mgr.dsrunning, !starting,
+              !mgr.lifecycleTeardownInFlight, !mgr.backgroundSuspendInFlight else { return }
+        start()
+    }
+
     // MARK: - Сессия
 
     /// Кнопка «Запустить / Продолжить»: начинает с первого невыполненного шага.

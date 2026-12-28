@@ -552,7 +552,8 @@ static int gl_unhide_icon_array(uint64_t icons)
     for (uint64_t i = 0; i < count; i++) {
         uint64_t icon = gl_array_object(icons, i);
         if (!r_is_objc_ptr(icon)) continue;
-        gl_set_bool(icon, "setHidden:", false);
+        r_msg2_main(icon, "setHidden:", 0, 0, 0, 0);
+        gl_set_double(icon, "setAlpha:", 1.0);
         gl_reset_transform(icon);
         restored++;
     }
@@ -1835,10 +1836,6 @@ static bool gl_gravity_stop_inner(void)
             r_msg2_main(overlay, "removeFromSuperview", 0, 0, 0, 0);
         }
     }
-    {
-        uint64_t ivCls = r_class("SBIconView");
-        if (r_is_objc_ptr(ivCls)) (void)gl_force_unhide_all_icons(ivCls);
-    }
     gl_set_state(ctrl, 0);
     int orphans = gl_cleanup_gravity_overlays_in_app_windows();
     if (orphans > 0)
@@ -1882,10 +1879,6 @@ static bool gl_gravity_pause_inner(void)
     }
     __atomic_store_n(&s_gravity_ptr_count, 0, __ATOMIC_SEQ_CST);
     memset(s_gravity_ptrs, 0, sizeof(s_gravity_ptrs));
-    {
-        uint64_t ivCls = r_class("SBIconView");
-        if (r_is_objc_ptr(ivCls)) (void)gl_force_unhide_all_icons(ivCls);
-    }
     g_glPaused = true;
     return true;
 }

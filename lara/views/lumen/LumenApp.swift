@@ -60,14 +60,22 @@ struct LumenApp: App {
     private func bootstrapOnce() {
         guard !bootstrapped else { return }
         bootstrapped = true
-        DispatchQueue.global(qos: .userInitiated).async {
-            // вшитый профиль основной пары -> в кеш, затем сеть/кеш через lara-f2
-            ProfileService.shared.installBundledFallbackIfNeeded()
+        // Быстрый старт: проверка профиля по кешу/вшитому — сразу, сеть — потом фоном.
+        ProfileService.shared.installBundledFallbackIfNeeded()
+        offsets_init()
+        init_offsets()
+        LumenModel.shared.bootstrap()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+            LumenModel.shared.autoStartIfNeeded()
+        }
+        DispatchQueue.global(qos: .utility).async {
             _ = RemoteProfileUpdater.shared.ensureProfileForStartup()
             DispatchQueue.main.async {
                 offsets_init()
                 init_offsets()
-                LumenModel.shared.bootstrap()
+                if !LumenModel.shared.sessionActive && !LumenModel.shared.starting {
+                    LumenModel.shared.bootstrap()
+                }
             }
         }
     }
