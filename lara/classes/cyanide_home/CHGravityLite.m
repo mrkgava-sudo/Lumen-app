@@ -1410,6 +1410,78 @@ static bool gl_build_group(uint64_t groups,
 // iOS 27: the SBIconListView selector hierarchy no longer yields the visible
 // icons (the list API returned 0-1 views), so capture the live SBIconViews
 // straight from SpringBoard's windows and move them with per-icon physics.
+// ---------------------------------------------------------------------------
+// Тап по снапшоту открывает приложение: на NSString добавляется метод,
+// IMP которого — SBSLaunchApplicationWithIdentifier (трюк из StageStrip, без
+// инъекции кода в SpringBoard). Цель жеста — строка bundle id иконки.
+// ---------------------------------------------------------------------------
+
+static bool g_glLumenOpenMethodReady = false;
+
+static bool gl_lumen_ensure_open_method(void)
+{
+    if (g_glLumenOpenMethodReady) return true;
+    uint64_t nameBuf = r_alloc_str("SBSLaunchApplicationWithIdentifier");
+    if (!nameBuf) return false;
+    uint64_t launchAddr = r_dlsym_call(R_TIMEOUT, "dlsym", (uint64_t)-2, nameBuf, 0, 0, 0, 0, 0, 0);
+    r_free(nameBuf);
+    if (!launchAddr) {
+        ch_logf("[GRAVITY] tap: SBSLaunchApplicationWithIdentifier не найден\n");
+        return false;
+    }
+    uint64_t NSString = r_class("NSString");
+    if (!r_is_objc_ptr(NSString)) return false;
+    uint64_t sel = r_sel("lumenGravityOpen:");
+    if (!sel) return false;
+    uint64_t typesBuf = r_alloc_str("i@:@");
+    if (!typesBuf) return false;
+    (void)r_dlsym_call(R_TIMEOUT, "class_addMethod", NSString, sel, launchAddr, typesBuf, 0, 0, 0, 0);
+    r_free(typesBuf);
+    g_glLumenOpenMethodReady = true;
+    ch_logf("[GRAVITY] tap: метод открытия на NSString установлен\n");
+    return true;
+}
+
+static bool gl_icon_bundle_id(uint64_t iconView, char *out, size_t outLen)
+{
+    if (!out || outLen == 0) return false;
+    out[0] = 0;
+    uint64_t iconObj = gl_safe_msg(iconView, "icon", 0, 0, 0, 0);
+    uint64_t targets[2] = { iconObj, iconView };
+    const char *sels[2] = { "applicationBundleIdentifier", "bundleIdentifier" };
+    for (int t = 0; t < 2; t++) {
+        uint64_t obj = targets[t];
+        if (!r_is_objc_ptr(obj)) continue;
+        for (int i = 0; i < 2; i++) {
+            uint64_t strObj = gl_safe_msg(obj, sels[i], 0, 0, 0, 0);
+            if (r_is_objc_ptr(strObj) && r_read_nsstring(strObj, out, outLen) && out[0]) return true;
+        }
+    }
+    return false;
+}
+
+static uint64_t gl_tap_recognizer_for_icon(uint64_t iconView)
+{
+    char bid[128];
+    if (!gl_icon_bundle_id(iconView, bid, sizeof(bid))) return 0;
+    if (!gl_lumen_ensure_open_method()) return 0;
+    uint64_t tapSel = r_sel("lumenGravityOpen:");
+    if (!tapSel) return 0;
+    uint64_t UITap = r_class("UITapGestureRecognizer");
+    if (!r_is_objc_ptr(UITap)) return 0;
+    uint64_t bidStr = r_nsstr_retained(bid);
+    if (!r_is_objc_ptr(bidStr)) return 0;
+    uint64_t grAlloc = r_msg2_main(UITap, "alloc", 0, 0, 0, 0);
+    uint64_t gr = r_is_objc_ptr(grAlloc)
+        ? r_msg2_main(grAlloc, "initWithTarget:action:", bidStr, tapSel, 0, 0)
+        : 0;
+    if (!r_is_objc_ptr(gr)) return 0;
+    r_msg2_main(gr, "setNumberOfTapsRequired:", 1, 0, 0, 0);
+    if (r_responds_main(gr, "setCancelsTouchesInView:"))
+        r_msg2_main(gr, "setCancelsTouchesInView:", 1, 0, 0, 0);
+    return gr;
+}
+
 // Safe-for-SpringBoard capture: snapshot the visible icons of a window into
 // the overlay and hide the real icons (they stay in their lists, so SB's own
 // layout keeps working). Stop: overlay is removed, hidden icons are unhidden.
@@ -1427,6 +1499,7 @@ static bool gl_build_group_window_snapshot(uint64_t groups,
     GL_CGRect overlayFrame = {0};
     uint64_t overlay = gl_overlay_for_list_view_ios26_legacy(window, &overlayFrame);
     if (!r_is_objc_ptr(overlay)) return false;
+    r_msg2_main(overlay, "setUserInteractionEnabled:", 1, 0, 0, 0);
     GL_CGRect overlayBounds = {0.0, 0.0, overlayFrame.w, overlayFrame.h};
 
     uint64_t snapshots = gl_new_remote("NSMutableArray");
@@ -1463,6 +1536,13 @@ static bool gl_build_group_window_snapshot(uint64_t groups,
         gl_array_add(originalIcons, icon);
         gl_array_add(snapshots, snapshot);
         r_msg2_main(icon, "setHidden:", 1, 0, 0, 0);
+        // Тап по снапшоту открывает приложение этой иконки.
+        uint64_t tap = gl_tap_recognizer_for_icon(icon);
+        if (r_is_objc_ptr(tap)) {
+            r_msg2_main(snapshot, "setUserInteractionEnabled:", 1, 0, 0, 0);
+            r_msg2_main(snapshot, "addGestureRecognizer:", tap, 0, 0, 0);
+            r_release(tap);
+        }
         added++;
     }
     r_settle_us(oldSettle);

@@ -50,6 +50,7 @@ final class GravityTweak: ObservableObject {
     private var shakeHits = 0
     private var lastShake: CFTimeInterval = 0
     private var bgRestoreItem: DispatchWorkItem?
+    private var watchdogTimer: Timer?
 
     private init() {
         if let d = UserDefaults.standard.data(forKey: "lumen_gravity_params"),
@@ -69,6 +70,7 @@ final class GravityTweak: ObservableObject {
     /// После респринга гравитации уже нет — сбрасываем только локальный флаг.
     func resetLocalState() {
         cancelBackgroundAutoRestore()
+        stopWatchdog()
         stopTilt()
         stopKeepAlive()
         ch_gravity_forget()
@@ -167,9 +169,58 @@ final class GravityTweak: ObservableObject {
     /// штатно усыпляем сессию (RemoteCall снимается, carrier паркуется).
     private func finalizeStopped() {
         cancelBackgroundAutoRestore()
+        stopWatchdog()
         stopTilt()
         stopKeepAlive()
         armed = false
+        if UIApplication.shared.applicationState != .active {
+            laramgr.shared.suspendForBackground { }
+        }
+    }
+
+    // MARK: - Защита от респринга во время использования
+
+    /// Сторож: пока гравитация активна (или «на взводе»), раз в 3 с проверяем,
+    /// что SpringBoard-сессия жива. Если SpringBoard перезапустился — сбрасываем
+    /// состояние гравитации, чтобы не остаться с мёртвыми удалёнными указателями.
+    private func startWatchdog() {
+        stopWatchdog()
+        let t = Timer(timeInterval: 3.0, repeats: true) { [weak self] _ in
+            self?.checkSpringBoardAlive()
+        }
+        watchdogTimer = t
+        RunLoop.main.add(t, forMode: .common)
+    }
+
+    private func stopWatchdog() {
+        watchdogTimer?.invalidate()
+        watchdogTimer = nil
+    }
+
+    private func checkSpringBoardAlive() {
+        guard isActive || armed else { return }
+        let mgr = laramgr.shared
+        if let proc = mgr.sbProc {
+            let pid = proc.pid
+            if proc.isBroken || (pid > 0 && kill(pid, 0) != 0 && errno == ESRCH) {
+                mgr.logmsg("[lumen] SpringBoard перезапустился — гравитация сброшена")
+                resetAfterSpringBoardLoss()
+            }
+        } else {
+            mgr.logmsg("[lumen] сессия SpringBoard пропала — гравитация сброшена")
+            resetAfterSpringBoardLoss()
+        }
+    }
+
+    private func resetAfterSpringBoardLoss() {
+        cancelBackgroundAutoRestore()
+        stopWatchdog()
+        stopTilt()
+        stopKeepAlive()
+        ch_gravity_forget()
+        isActive = false
+        armed = false
+        status = "SpringBoard перезапустился — гравитация сброшена"
         if UIApplication.shared.applicationState != .active {
             laramgr.shared.suspendForBackground { }
         }
@@ -213,6 +264,7 @@ final class GravityTweak: ObservableObject {
                     self.armed = false
                     self.startTilt()
                     self.startKeepAlive()
+                    self.startWatchdog()
                 }
                 completion(ok)
             }
