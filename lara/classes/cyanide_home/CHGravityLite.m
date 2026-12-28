@@ -549,13 +549,24 @@ static int gl_unhide_icon_array(uint64_t icons)
     if (count > 256) count = 256;
 
     int restored = 0;
-    for (uint64_t i = 0; i < count; i++) {
-        uint64_t icon = gl_array_object(icons, i);
-        if (!r_is_objc_ptr(icon)) continue;
-        r_msg2_main(icon, "setHidden:", 0, 0, 0, 0);
-        gl_set_double(icon, "setAlpha:", 1.0);
-        gl_reset_transform(icon);
-        restored++;
+    for (int pass = 0; pass < 2; pass++) {
+        int stillHidden = 0;
+        for (uint64_t i = 0; i < count; i++) {
+            uint64_t icon = gl_array_object(icons, i);
+            if (!r_is_objc_ptr(icon)) continue;
+            r_msg2_main(icon, "setHidden:", 0, 0, 0, 0);
+            gl_set_double(icon, "setAlpha:", 1.0);
+            gl_reset_transform(icon);
+            if (pass == 0) restored++;
+            if (gl_get_integer(icon, "isHidden") != 0) stillHidden++;
+        }
+        if (pass == 0) {
+            ch_logf("[GRAVITY] unhide pass1: restored=%d stillHidden=%d\n", restored, stillHidden);
+            if (stillHidden == 0) break;
+            usleep(400000);
+        } else {
+            ch_logf("[GRAVITY] unhide pass2: stillHidden=%d\n", stillHidden);
+        }
     }
     return restored;
 }
